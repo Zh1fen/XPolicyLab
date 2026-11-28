@@ -11,6 +11,10 @@ if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
     exit 1
 fi
 
+if [[ "${1:-}" == "stop" ]]; then
+    exec "${PYTHON_BIN}" "${ROOT_DIR}/scripts/run_web.py" "$@"
+fi
+
 if [[ -f configs/web.local.json ]]; then
     config=configs/web.local.json
 else

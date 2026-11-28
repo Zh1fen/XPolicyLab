@@ -25,11 +25,13 @@ class Pi05LauncherTests(unittest.TestCase):
         self.stub.write_text(
             "#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
             "Path(os.environ['CAPTURE']).write_text(json.dumps({'argv':sys.argv[1:], 'cwd':os.getcwd(), "
-            "'gpu':os.environ.get('CUDA_VISIBLE_DEVICES'), 'egl':os.environ.get('MUJOCO_EGL_DEVICE_ID')}))\n"
+            "'gpu':os.environ.get('CUDA_VISIBLE_DEVICES'), 'egl':os.environ.get('MUJOCO_EGL_DEVICE_ID'), "
+            "'preallocate':os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')}))\n"
         )
         self.stub.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
                         CAPTURE=str(self.capture), OPENPI_LOCAL_CACHE_ROOT=str(self.root / "cache"))
+        self.env.pop("XLA_PYTHON_CLIENT_PREALLOCATE", None)
 
     def run_script(self, name, *args, extra_env=None):
         return subprocess.run(["bash", str(self.policy / name), *args], cwd=self.root,
@@ -55,6 +57,13 @@ class Pi05LauncherTests(unittest.TestCase):
         self.assertIn(str(checkpoint), captured["argv"])
         self.assertIn("8123", captured["argv"])
         self.assertEqual(captured["gpu"], "2")
+        self.assertIsNone(captured["preallocate"])
+
+        result = self.run_script("serve_libero.sh", extra_env={
+            "PI05_CHECKPOINT_DIR": str(checkpoint), "XLA_PYTHON_CLIENT_PREALLOCATE": "true",
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.capture.read_text())["preallocate"], "true")
 
     def test_native_client_uses_explicit_environment_and_metadata(self):
         client = self.root / "client with spaces"

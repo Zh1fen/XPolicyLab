@@ -1244,11 +1244,12 @@ class QwenvlWithExpertModel(PreTrainedModel):
         vlm_config.norm_qkv = self.config.norm_qkv
         if self.config.vocab_size != 0 and self.config.vocab_size != 257152 and vlm_config.vocab_size != self.config.vocab_size:
             vlm_config.vocab_size = self.config.vocab_size
-        self.qwenvl = Qwen2_5_VLForConditionalGeneration._from_config(vlm_config, use_flash_attention_2=True)
+        attention = {"attn_implementation": "eager"} if getattr(config, "use_eager_backbone_attention", False) else {"use_flash_attention_2": True}
+        self.qwenvl = Qwen2_5_VLForConditionalGeneration._from_config(vlm_config, **attention)
         if self.config.use_lm_head:
             self.qwenvl.tie_weights()
         self.config.qwen_expert_config.norm_qkv = self.config.norm_qkv
-        self.qwen_expert = Qwen2ForCausalLM._from_config(self.config.qwen_expert_config, use_flash_attention_2=True, eval=eval)
+        self.qwen_expert = Qwen2ForCausalLM._from_config(self.config.qwen_expert_config, eval=eval, **attention)
 
         if getattr(self.config, 'adanorm_time', False):
             replace_lnorm_with_adanorm(self.qwen_expert, self.config.qwen_expert_config.hidden_size, self.config.qwen_expert_config.hidden_size, config.split_gate_liner, config.no_split_gate_liner, config.final_norm_adanorm, config.old_adanorm)
@@ -1586,6 +1587,7 @@ class FlowMatching(nn.Module):
         qwenvl_with_export_config.old_adanorm = getattr(config, "old_adanorm", False)
         qwenvl_with_export_config.final_norm_adanorm = getattr(config, "final_norm_adanorm", False)
         qwenvl_with_export_config.norm_qkv = getattr(config, "norm_qkv", False)
+        qwenvl_with_export_config.use_eager_backbone_attention = getattr(config, "use_eager_backbone_attention", False)
         self.qwenvl_with_expert = QwenvlWithExpertModel(
             qwenvl_with_export_config, eval
         )

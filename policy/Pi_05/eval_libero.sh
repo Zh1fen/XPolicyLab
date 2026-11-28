@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "Usage: LIBERO_CLIENT_ROOT=/path/to/libero PI05_CHECKPOINT_STEP=29999 bash $0 [suite] [trials] [client flags...]"
-  echo "Optional: LIBERO_PYTHON, POLICY_HOST=127.0.0.1, POLICY_PORT=8000, EVAL_GPU_ID=0,"
+  echo "Optional: LIBERO_PYTHON, LIBERO_CLIENT_ENTRY, POLICY_HOST=127.0.0.1, POLICY_PORT=8000, EVAL_GPU_ID=0,"
   echo "  PI05_RUN_NAME=Libero-pi05_libero-franka-ee-0, EVAL_SEED=7, EVAL_RESULT_ROOT."
   echo "Requires the external client described in docs/reproduction/pi05-libero.md (native OpenPI protocol)."
   exit 0
@@ -23,13 +23,14 @@ esac
 [[ "${PI05_CHECKPOINT_STEP}" =~ ^[0-9]+$ ]] || { echo "Checkpoint step must be an integer" >&2; exit 1; }
 CLIENT_ROOT="$(cd "${LIBERO_CLIENT_ROOT}" && pwd)"
 CLIENT_PYTHON="${LIBERO_PYTHON:-${CLIENT_ROOT}/.venv/bin/python}"
-[[ -f "${CLIENT_ROOT}/main.py" ]] || { echo "Missing LIBERO client: ${CLIENT_ROOT}/main.py" >&2; exit 1; }
+CLIENT_ENTRY="${LIBERO_CLIENT_ENTRY:-${CLIENT_ROOT}/main.py}"
+[[ -f "${CLIENT_ENTRY}" ]] || { echo "Missing LIBERO client: ${CLIENT_ENTRY}" >&2; exit 1; }
 [[ -x "${CLIENT_PYTHON}" ]] || { echo "Missing executable LIBERO_PYTHON: ${CLIENT_PYTHON}" >&2; exit 1; }
 
 cd "${CLIENT_ROOT}"
 export MUJOCO_GL="${MUJOCO_GL:-egl}"
 export MUJOCO_EGL_DEVICE_ID="${EVAL_GPU_ID:-0}"
-exec "${CLIENT_PYTHON}" main.py \
+exec "${CLIENT_PYTHON}" "${CLIENT_ENTRY}" \
   --args.host "${POLICY_HOST:-127.0.0.1}" \
   --args.port "${POLICY_PORT:-8000}" \
   --args.task-suite-name "${SUITE}" \

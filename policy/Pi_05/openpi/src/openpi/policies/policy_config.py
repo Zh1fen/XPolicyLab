@@ -54,6 +54,16 @@ def create_trained_policy(
         model = train_config.model.load_pytorch(train_config, weight_path)
         model.paligemma_with_expert.to_bfloat16_for_selected_params("bfloat16")
     else:
+        # The native server and RoboLab adapter share this factory. Apply the inference
+        # default before restore_params initializes the JAX GPU backend.
+        if not os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE"):
+            os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+        logging.info(
+            "JAX inference memory: preallocate=%s allocator=%s memory_fraction=%s",
+            os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"],
+            os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR", "default"),
+            os.environ.get("XLA_CLIENT_MEM_FRACTION") or os.environ.get("XLA_PYTHON_CLIENT_MEM_FRACTION") or "default",
+        )
         model = train_config.model.load(_model.restore_params(checkpoint_dir / "params", dtype=jnp.bfloat16))
     data_config = train_config.data.create(train_config.assets_dirs, train_config.model)
     if norm_stats is None:

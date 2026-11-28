@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import shlex
+import shutil
 import sys
 import tempfile
 import time
@@ -10,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from XPolicyLab.web.catalog import Catalog, ValidationError
-from XPolicyLab.web.evaluation import LIBERO_STANDARD_SUITES, LIBERO_SUITE_TASKS, libero_metrics, libero_suites, parse_libero_log
+from XPolicyLab.web.evaluation import LIBERO_PLUS_SUITE_TASKS, LIBERO_STANDARD_SUITES, LIBERO_SUITE_TASKS, libero_metrics, libero_suites, parse_libero_log
 from XPolicyLab.web.jobs import Manager
 
 
@@ -64,6 +65,15 @@ class ScoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "某任务"):
             parse_libero_log(text, "libero_10", 4)
 
+    def test_plus_rejects_reordered_task_ids_even_when_totals_match(self):
+        text = client_log("libero_10", 1).replace("Task: task_0", 'ROBOLAB_PLUS_TASK: "task_1"\nTask: task_0')
+        for index in range(1, 10):
+            name = "task_0" if index == 1 else f"task_{index}"
+            text = text.replace(f"Task: task_{index}", f"ROBOLAB_PLUS_TASK: {json.dumps(name)}\nTask: task_{index}")
+        plan = [dict(task_name=f"task_{index}") for index in range(10)]
+        with self.assertRaisesRegex(ValueError, "实际任务顺序"):
+            parse_libero_log(text, "libero_10", 1, task_plan=plan)
+
 
 class EvaluationTests(unittest.TestCase):
     def setUp(self):
@@ -79,7 +89,9 @@ class EvaluationTests(unittest.TestCase):
         (self.adapter / "openpi/.venv/bin/python").symlink_to(sys.executable)
         self.client = self.base / "client"
         self.client.mkdir()
-        (self.client / "main.py").touch()
+        (self.client / "main.py").write_text("class Args: pass\ndef eval_libero(args): pass\n")
+        (self.root / "scripts").mkdir()
+        shutil.copy2(Path(__file__).resolve().parents[1] / "scripts/check_libero_client.py", self.root / "scripts/check_libero_client.py")
         self.config = dict(libero=dict(client_root=str(self.client), client_python=sys.executable, uv_bin=sys.executable,
                                        startup_timeout_s=5, timeout_s=5),
                            standard={"RoboDojo": dict(eval_env="simulation", tasks=["task_a", "task_b"],
@@ -129,12 +141,14 @@ class EvaluationTests(unittest.TestCase):
         snapshot = self.catalog.snapshot()
         robotwin = next(item for item in snapshot["benchmarks"] if item["id"] == "RoboTwin")
         self.assertFalse(robotwin["ready"])
-        self.assertEqual(robotwin["policies"], [])
+        self.assertEqual(robotwin["policies"], ["LingBot_VLA"])
+        self.assertEqual(robotwin["default_episodes"], 1)
+        self.assertTrue(all("Conda" not in gap and "父工作区" not in gap for gap in robotwin["gaps"]))
 
     def prepare_fake_processes(self, fail_suite="", pause_suite=""):
         # A real TCP subprocess replaces the GPU server; real CLI clients emit fixture results.
         server = self.base / "server.py"
-        server.write_text("import os,socket\nprint('FAKE_MODEL_STARTED',flush=True)\ns=socket.socket()\ns.bind(('127.0.0.1',int(os.environ['POLICY_PORT'])))\ns.listen()\nwhile True:\n c,_=s.accept()\n c.close()\n")
+        server.write_text("import os,socket\nprint('FAKE_MODEL_STARTED',flush=True)\nprint('JAX_PREALLOCATE='+os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE','unset'),flush=True)\ns=socket.socket()\ns.bind(('127.0.0.1',int(os.environ['POLICY_PORT'])))\ns.listen()\nwhile True:\n c,_=s.accept()\n c.recv(4096)\n c.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Length: 3\\r\\nConnection: close\\r\\n\\r\\nOK\\n')\n c.close()\n")
         client = self.base / "evaluate.py"
         client.write_text(
             "import sys,time\nsuite=sys.argv[1];trials=int(sys.argv[2])\n"
@@ -162,6 +176,17 @@ class EvaluationTests(unittest.TestCase):
         with patch("XPolicyLab.evaluation.catalog.shutil.which", return_value=sys.executable):
             return self.manager.create(params)["id"]
 
+    def test_preflight_failure_prevents_loading_the_model(self):
+        self.prepare_fake_processes()
+        (self.client/"main.py").write_text("raise ModuleNotFoundError('fixture dependency missing')\n")
+        run_id=self.enqueue(self.catalog.validate(self.parameters(episodes=2)))
+        result=self.finish(run_id)
+        self.assertEqual(result["status"],"failed")
+        self.assertIn("客户端检查失败",result["error"])
+        self.assertIn("fixture dependency missing",result["error"])
+        text=(self.manager.store.directory(run_id)/"console.log").read_text()
+        self.assertNotIn("FAKE_MODEL_STARTED",text)
+
     def test_four_suite_batch_loads_once_and_saves_each_suite(self):
         self.prepare_fake_processes()
         run_id = self.enqueue(self.catalog.validate(self.parameters()))
@@ -176,6 +201,68 @@ class EvaluationTests(unittest.TestCase):
         for suite in LIBERO_STANDARD_SUITES:
             self.assertTrue((directory / "suites" / suite / "client.log").is_file())
         self.assertTrue(json.loads((directory / "metrics.json").read_text())["complete"])
+
+    def test_plus_filters_a_perturbation_across_suites_and_keeps_official_ids(self):
+        from XPolicyLab.evaluation.libero_plus import CLASSIFICATION, PERTURBATIONS
+
+        self.prepare_fake_processes()
+        plus = self.base / "LIBERO-plus"
+        (plus / ".libero").mkdir(parents=True)
+        (plus / ".libero/config.yaml").write_text("{}")
+        (plus / "libero/libero/assets").mkdir(parents=True)
+        (plus / "libero/libero/assets/wall.xml").touch()
+        classification = plus / CLASSIFICATION
+        classification.parent.mkdir(parents=True)
+        categories = [category for category, _ in PERTURBATIONS.values()]
+        mapping = {
+            suite: [dict(id=i + 1, name=f"{suite}_{i}", category=categories[i % 7], difficulty_level=None if i == 0 else 1)
+                    for i in range(count)]
+            for suite, count in LIBERO_PLUS_SUITE_TASKS.items()
+        }
+        classification.write_text(json.dumps(mapping))
+        self.config["libero_plus"] = dict(repo_root=str(plus), client_python=sys.executable, timeout_s=5)
+        for name in ("libero_plus_client.py", "check_libero_plus.py"):
+            (self.root / "scripts" / name).touch()
+        script = self.root / "scripts/run_libero_plus.sh"
+        script.write_text(
+            "#!/bin/bash\nset -eu\n"
+            f'test "$LIBERO_PLUS_ROOT" = {shlex.quote(str(plus))}\n'
+            'if [[ "$1" == "--check-assets" ]]; then echo "PLUS_CHECK"; exit 0; fi\n'
+            f"exec {shlex.quote(sys.executable)} - <<'PY'\n"
+            "import json,os\n"
+            "plan=json.load(open(os.environ['LIBERO_PLUS_TASK_PLAN']))\n"
+            "assert all(row['perturbation']=='camera' for row in plan)\n"
+            "for row in plan:\n"
+            " print('ROBOLAB_PLUS_TASK:', json.dumps(row['task_name']))\n"
+            " print('Success: True\\nCurrent task success rate: 1.0')\n"
+            "print('Total success rate: 1.0')\n"
+            "print('Total episodes:', len(plan))\nPY\n"
+        )
+        raw = self.parameters()
+        raw.update(benchmark="libero_plus")
+        params = self.catalog.validate(raw)
+        self.assertEqual(params["expected_episodes"], sum(LIBERO_PLUS_SUITE_TASKS.values()))
+        self.assertEqual(params["episodes"], 1)
+        with self.assertRaises(ValidationError):
+            self.catalog.validate(dict(raw, episodes=50))
+        with self.assertRaises(ValidationError):
+            self.catalog.validate(dict(raw, task="libero_90"))
+        self.assertEqual(self.catalog.validate(dict(raw, task="libero_10"))["expected_episodes"], 2519)
+        expected = sum(sum(row["category"] == categories[0] for row in rows) for rows in mapping.values())
+        run_id = self.enqueue(dict(raw, task="camera"))
+        run = self.finish(run_id)
+        self.assertEqual(run["status"], "succeeded", run["error"])
+        self.assertEqual(run["metrics"]["episodes"], expected)
+        self.assertEqual(run["metrics"]["report_scope"], "libero_plus_single_perturbation")
+        self.assertEqual(run["metrics"]["perturbations"], [
+            dict(perturbation="camera", label="相机视角", expected_episodes=expected,
+                 successes=expected, episodes=expected, success_rate=1.0)
+        ])
+        self.assertEqual([result["suite"] for result in run["metrics"]["suites"]], list(mapping))
+        self.assertEqual(run["metrics"]["suites"][0]["tasks"][1]["task_id"], 8)
+        directory = self.manager.store.directory(run_id)
+        self.assertIn("PLUS_CHECK", (directory / "client-check.log").read_text())
+        self.assertTrue((directory / "suites/libero_10/task_plan.json").is_file())
 
     def test_incomplete_second_suite_fails_and_preserves_first_suite(self):
         self.prepare_fake_processes(fail_suite="libero_object")

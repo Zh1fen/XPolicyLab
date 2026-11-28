@@ -1,5 +1,6 @@
 """Small execution interface used by every benchmark backend."""
 from .snapshot import FrozenCatalog
+from .progress import Progress
 
 
 class ExecutionContext:
@@ -13,6 +14,11 @@ class ExecutionContext:
 
     def save_metrics(self, metrics):
         self.runner._save_metrics(self.run["id"], metrics)
+
+    def progress(self, total, unit):
+        def publish(value):
+            self.runner.store.update(self.run["id"], expected=("running", "cancelling"), progress=value)
+        return Progress(publish, total, unit)
 
     def spawn(self, *args, **kwargs):
         return self.runner._spawn(*args, **kwargs)

@@ -80,6 +80,8 @@ Checkpoint 写入 `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_t
 
 ## 标准评测
 
+标准 adapter 和原生 LIBERO 入口共用 OpenPI 推理工厂的 JAX 显存设置。默认关闭预分配，显式的 JAX 环境变量可覆盖。见 [Pi_05 / LIBERO 手册](../../docs/reproduction/pi05-libero.md#原生服务与评测)。
+
 ```bash
 bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_uv_env> <eval_env_conda_env>

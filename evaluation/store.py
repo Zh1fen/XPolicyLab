@@ -22,6 +22,10 @@ TRANSITIONS = {"queued": {"running", "cancelled", "interrupted"},
                "cancelling": {"cancelled", "interrupted"}}
 
 
+class RunActiveError(ValueError):
+    pass
+
+
 class Store:
     def __init__(self, data_dir):
         self.root = Path(data_dir).resolve()
@@ -33,7 +37,8 @@ class Store:
               id TEXT PRIMARY KEY, created_at TEXT, updated_at TEXT, status TEXT, stage TEXT,
               parameters TEXT, revision TEXT, metrics TEXT, error TEXT, finished_at TEXT)""")
             columns = {row[1] for row in con.execute("PRAGMA table_info(runs)")}
-            for name, kind in (("sequence", "INTEGER"), ("snapshot_version", "INTEGER"), ("snapshot_sha256", "TEXT")):
+            for name, kind in (("sequence", "INTEGER"), ("snapshot_version", "INTEGER"), ("snapshot_sha256", "TEXT"), ("deleted_at", "TEXT"),
+                               ("started_at", "TEXT"), ("progress", "TEXT")):
                 if name not in columns:
                     con.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
             con.execute("UPDATE runs SET sequence=rowid WHERE sequence IS NULL")
@@ -59,6 +64,7 @@ class Store:
         item = dict(row)
         item["parameters"] = json.loads(item["parameters"])
         item["metrics"] = json.loads(item["metrics"] or "{}")
+        item["progress"] = json.loads(item["progress"]) if item["progress"] else None
         return item
 
     @staticmethod
@@ -128,11 +134,28 @@ class Store:
 
     def get(self, run_id):
         with self.connect() as con:
-            return self.decode(con.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
+            return self.decode(con.execute("SELECT * FROM runs WHERE id=? AND deleted_at IS NULL", (run_id,)).fetchone())
 
     def list(self, limit=500, offset=0):
         with self.connect() as con:
-            return [self.decode(row) for row in con.execute("SELECT * FROM runs ORDER BY created_at DESC,sequence DESC LIMIT ? OFFSET ?", (limit, offset))]
+            return [self.decode(row) for row in con.execute("SELECT * FROM runs WHERE deleted_at IS NULL ORDER BY created_at DESC,sequence DESC LIMIT ? OFFSET ?", (limit, offset))]
+
+    def delete(self, run_id):
+        directory = self.directory(run_id)
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT status FROM runs WHERE id=? AND deleted_at IS NULL", (run_id,)).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            if row[0] not in TERMINAL:
+                raise RunActiveError("运行尚未结束，请先停止")
+            if directory.parent.is_symlink() or directory.is_symlink():
+                raise OSError("运行产物目录是软链接，无法安全删除")
+            if directory.exists():
+                shutil.rmtree(directory)
+                self._sync_directory(directory.parent)
+            # Keep the record available for retry if removing its files fails.
+            con.execute("DELETE FROM runs WHERE id=?", (run_id,))
 
     def active(self):
         with self.connect() as con:
@@ -144,15 +167,17 @@ class Store:
             row = con.execute("SELECT * FROM runs WHERE status='queued' ORDER BY created_at,sequence LIMIT 1").fetchone()
             if row is None:
                 return None
-            con.execute("UPDATE runs SET status='running',stage='准备运行',updated_at=? WHERE id=? AND status='queued'", (now(), row["id"]))
+            stamp = now()
+            con.execute("UPDATE runs SET status='running',stage='准备运行',started_at=?,updated_at=? WHERE id=? AND status='queued'",
+                        (stamp, stamp, row["id"]))
             return self.decode(con.execute("SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone())
 
     def update(self, run_id, expected=None, **values):
-        if not values or not values.keys() <= {"status", "stage", "metrics", "error", "finished_at"}:
+        if not values or not values.keys() <= {"status", "stage", "metrics", "progress", "error", "finished_at"}:
             raise ValueError("invalid update")
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+            row = con.execute("SELECT status FROM runs WHERE id=? AND deleted_at IS NULL", (run_id,)).fetchone()
             if row is None:
                 return False
             old = row[0]
@@ -160,8 +185,9 @@ class Store:
                 return False
             if "status" in values and values["status"] != old and values["status"] not in TRANSITIONS.get(old, set()):
                 return False
-            if "metrics" in values:
-                values["metrics"] = json.dumps(values["metrics"], ensure_ascii=False, allow_nan=False)
+            for field in ("metrics", "progress"):
+                if field in values:
+                    values[field] = json.dumps(values[field], ensure_ascii=False, allow_nan=False)
             values["updated_at"] = now()
             con.execute("UPDATE runs SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=? AND status=?", (*values.values(), run_id, old))
             return True
@@ -169,7 +195,7 @@ class Store:
     def request_cancel(self, run_id):
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+            row = con.execute("SELECT status FROM runs WHERE id=? AND deleted_at IS NULL", (run_id,)).fetchone()
             if row is None:
                 raise KeyError(run_id)
             if row[0] in ACTIVE:

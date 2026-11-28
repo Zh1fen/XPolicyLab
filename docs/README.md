@@ -14,6 +14,8 @@ RoboLab 是可运行、可复现、可持续开发的机器人科研基础设施
 | 核对任务集、预算与成绩 | [评测范围与口径](reference/evaluation-protocols.md) |
 | 开发或让 agent 继续工作 | [开发与记录规范](development.md)、[根 AGENTS.md](../AGENTS.md) |
 | 运行已有 Pi_05 / LIBERO 路径 | [复现手册](reproduction/pi05-libero.md) |
+| 使用 LIBERO-Plus 独立环境、下载资产 | [LIBERO-Plus 手册](reproduction/libero-plus.md) |
+| 配置 RoboTwin、下载资产并验证渲染 | [RoboTwin 手册](reproduction/robotwin.md) |
 | 增加/恢复策略 | [策略工作区](../policy/README.md) |
 | 查设计原因 | [工作区设计](decisions/0001-infra-workspace.md)、[当前策略集合](decisions/0002-user-selected-policies.md) |
 | 查实际做过什么 | [工作记录目录](worklog/README.md) |

@@ -2,8 +2,10 @@
 
 **原适配贡献者：** RoboDojo Team
 
-接入 LingBot-VLA，源码 vendored 在 `lingbot_vla/`。
-训练读取上游准备的 LeRobot 数据，推理依赖 Qwen2.5-VL-3B-Instruct 权重；原 adapter 的技术报告链接尚未补齐。
+本适配器接入 [LingBot-VLA 1.0（4B）](https://github.com/Robbyant/lingbot-vla)，源码位于 `lingbot_vla/`。
+训练读取上游准备的 LeRobot 数据，推理依赖 Qwen2.5-VL-3B-Instruct 权重。
+上游公开了 [1.0 的 RoboTwin 2.0 后训练权重](https://huggingface.co/robbyant/lingbot-vla-4b-posttrain-robotwin)。
+[LingBot-VLA 2.0](https://github.com/Robbyant/lingbot-vla-v2) 使用 Qwen3-VL 和新的动作模型，其 [RoboTwin 2.0 权重](https://huggingface.co/robbyant/lingbot-vla-v2-6b-robotwin) 需要 2.0 推理入口。
 
 本轮按用户选择保留此 adapter，仅整理文档与静态检查，未在本机验证安装、训练或模型评测。
 公共参数与数据契约见[根 README](../../README.md)，能力状态见[交接页](../../docs/STATUS.md)。

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
+from .common import resolve_executable
 
 
 def fingerprint(path, role):
@@ -36,6 +37,14 @@ def prepare(catalog, raw):
     backend = parameters["benchmark"]
     from .backends import get_backend
     configuration, dependencies = get_backend(backend).freeze(catalog, parameters)
+    if parameters["policy"] == "Pi_05" and backend != "real":
+        # Blank values restore model defaults even if the worker environment changes.
+        configuration["policy_runtime_environment"] = {
+            "XLA_PYTHON_CLIENT_PREALLOCATE": os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE", ""),
+            "XLA_PYTHON_CLIENT_ALLOCATOR": os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR", "default"),
+            "XLA_CLIENT_MEM_FRACTION": os.environ.get("XLA_CLIENT_MEM_FRACTION", ""),
+            "XLA_PYTHON_CLIENT_MEM_FRACTION": os.environ.get("XLA_PYTHON_CLIENT_MEM_FRACTION", ""),
+        }
     validate_credential_references(configuration)
     checkpoint = str(catalog.checkpoint_path(parameters).resolve()) if "checkpoint" in parameters else None
     revision = subprocess.run(["git", "-C", str(catalog.root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
@@ -69,3 +78,6 @@ class FrozenCatalog:
 
     def checkpoint_path(self, _parameters):
         return Path(self.checkpoint)
+
+    def executable(self, value):
+        return resolve_executable(self.root, value)

@@ -130,6 +130,31 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(catalog["policies"]), 8)
 
+    def test_active_progress_and_eta_are_available_before_completion(self):
+        params = request_parameters()
+        params["episodes"] = 50
+        _, run = self.api("POST", "/api/runs", params)
+        url = f"/api/runs/{run['id']}"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            _, live = self.api("GET", url + "?summary=1")
+            progress = live.get("progress")
+            if progress and progress["eta_seconds"] is not None:
+                break
+            time.sleep(0.08)
+        else:
+            self.fail("active CPU fixture did not publish a progress estimate")
+        self.assertEqual(live["status"], "running")
+        self.assertTrue(live["started_at"])
+        self.assertGreater(progress["completed"], 0)
+        self.assertLess(progress["completed"], progress["total"])
+        self.assertEqual(progress["total"], 50)
+        _, summary = self.api("GET", "/api/runs?summary=1")
+        self.assertEqual(summary["runs"][0]["progress"]["total"], 50)
+        complete = self.finish(run["id"])
+        self.assertEqual(complete["progress"]["completed"], 50)
+        self.assertIsNone(complete["progress"]["eta_seconds"])
+
     def test_run_lifecycle_metrics_logs_and_artifacts(self):
         status, run = self.api("POST", "/api/runs", request_parameters(label="接口回归"))
         self.assertEqual(status, 201)
@@ -152,6 +177,68 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status, 206)
         self.assertEqual(len(partial), 10)
         self.assertIn("Content-Range", headers)
+
+    def test_artifacts_include_all_suites_beyond_two_hundred_files(self):
+        _, run = self.api("POST", "/api/runs", request_parameters())
+        self.finish(run["id"])
+        folder = self.server.manager.store.directory(run["id"])
+        expected = []
+        for suite in ("libero_spatial", "libero_object", "libero_goal", "libero_10"):
+            videos = folder / "suites" / suite / "results" / "videos" / "01_task"
+            videos.mkdir(parents=True)
+            for episode in range(60):
+                video = videos / f"episode_{episode:03d}_success.mp4"
+                video.write_bytes(b"fixture")
+                expected.append(video.relative_to(folder).as_posix())
+        (folder / "outside.mp4").symlink_to(ROOT / "configs/policy_workspace.json")
+        _, artifacts = self.api("GET", f"/api/runs/{run['id']}/artifacts")
+        paths = {file["path"] for file in artifacts["files"]}
+        self.assertTrue(set(expected).issubset(paths))
+        self.assertIn("metrics.json", paths)
+        self.assertNotIn("outside.mp4", paths)
+
+    def test_delete_completed_record_requires_token_and_removes_local_data(self):
+        _,run=self.api("POST","/api/runs",request_parameters())
+        self.finish(run["id"])
+        store = self.server.manager.store
+        outside = Path(self.temp.name) / "unrelated.txt"
+        outside.write_text("keep")
+        (store.directory(run["id"]) / "linked.txt").symlink_to(outside)
+        url=f"/api/runs/{run['id']}"
+        self.assertEqual(self.http("DELETE",url,auth=False)[0],403)
+        self.assertEqual(self.http("DELETE",url,auth=False,headers={"Cookie":f"xpl_session={self.token}"})[0],403)
+        self.assertEqual(self.api("DELETE",url)[0],200)
+        self.assertEqual(self.api("GET","/api/runs")[1]["runs"],[])
+        for suffix in ("", "/logs", "/artifacts", "/files/metrics.json"):
+            self.assertEqual(self.http("GET",url+suffix)[0],404)
+        self.assertEqual(self.http("DELETE",url)[0],404)
+        self.assertFalse(store.directory(run["id"]).exists())
+        self.assertEqual(outside.read_text(), "keep")
+        with store.connect() as connection:
+            self.assertIsNone(connection.execute("SELECT id FROM runs WHERE id=?", (run["id"],)).fetchone())
+
+    def test_delete_failure_is_reported_and_record_can_be_retried(self):
+        _, run = self.api("POST", "/api/runs", request_parameters())
+        self.finish(run["id"])
+        url = f"/api/runs/{run['id']}"
+        with patch("XPolicyLab.evaluation.store.shutil.rmtree", side_effect=PermissionError("fixture denied")):
+            status, body = self.api("DELETE", url)
+        self.assertEqual(status, 500)
+        self.assertIn("fixture denied", body["error"])
+        self.assertEqual(self.api("GET", url)[0], 200)
+        self.assertEqual(self.api("DELETE", url)[0], 200)
+        self.assertFalse(self.server.manager.store.directory(run["id"]).exists())
+
+    def test_active_records_must_be_stopped_before_deletion(self):
+        params=request_parameters();params["episodes"]=50
+        _,first=self.api("POST","/api/runs",params)
+        _,second=self.api("POST","/api/runs",params)
+        for run in (first,second):
+            self.assertEqual(self.api("DELETE",f"/api/runs/{run['id']}")[0],409)
+        for run in (second,first):
+            self.api("POST",f"/api/runs/{run['id']}/cancel",{})
+            self.finish(run["id"])
+            self.assertEqual(self.api("DELETE",f"/api/runs/{run['id']}")[0],200)
 
     def test_cancel_running_process_and_preserve_history(self):
         params = request_parameters()
@@ -204,6 +291,17 @@ class WebTests(unittest.TestCase):
 
 
 class PersistenceTests(unittest.TestCase):
+    def test_deleted_records_do_not_reappear_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(directory)
+            run=store.create(request_parameters(),"fixture")
+            store.claim();store.finish(run["id"],"failed",{},"fixture error")
+            store.delete(run["id"])
+            recovered=Store(directory)
+            self.assertIsNone(recovered.get(run["id"]))
+            self.assertEqual(recovered.list(),[])
+            self.assertEqual(recovered.recovery_report["unpublished"],[])
+
     def test_history_survives_restart_and_active_runs_are_interrupted(self):
         with tempfile.TemporaryDirectory() as name:
             store = Store(name)

@@ -10,9 +10,13 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
+import os
 from pathlib import Path
 import re
+import sqlite3
 import secrets
+import select
+import signal
 import socket
 import subprocess
 import sys
@@ -21,8 +25,10 @@ from urllib.parse import unquote, urlsplit, parse_qs
 
 from .catalog import Catalog, ValidationError
 from .jobs import Manager
+from XPolicyLab.evaluation.store import RunActiveError
 
 STATIC = Path(__file__).parent / "static"
+DEFAULT_DATA_DIR = Path("artifacts/web")
 
 
 def local_ipv4_addresses():
@@ -151,7 +157,12 @@ class Handler(BaseHTTPRequestHandler):
             offset = int(query.get("offset", [0])[0])
             if not 1 <= limit <= 500 or offset < 0:
                 raise ValueError("limit 必须为 1–500，offset 必须非负")
-            self.json({"runs": self.server.manager.store.list(limit, offset)})
+            runs = self.server.manager.store.list(limit, offset)
+            if query.get("summary") == ["1"]:
+                for run in runs:
+                    for suite in run["metrics"].get("suites", []):
+                        suite.pop("tasks", None)
+            self.json({"runs": runs})
             return
         match = re.fullmatch(r"/api/runs/([0-9a-f]{16})(?:/(logs|artifacts|files)(?:/(.*))?)?", path)
         if match is None:
@@ -165,6 +176,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         directory = store.directory(run_id)
         if view is None:
+            if parse_qs(url.query).get("summary") == ["1"]:
+                for suite in run["metrics"].get("suites", []):
+                    suite.pop("tasks", None)
             self.json(run)
         elif view == "logs":
             log = directory / "console.log"
@@ -179,15 +193,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"text": content.decode(errors="replace"), "offset": offset})
         elif view == "artifacts":
             files = []
+            root = directory.resolve()
             for f in sorted(directory.rglob("*")):
-                if len(files) >= 200:
-                    break
                 if f.is_file() and f.suffix in {".json", ".jsonl", ".log", ".mp4", ".png"}:
                     try:
-                        f.resolve().relative_to(directory.resolve())
-                    except ValueError:
+                        f.resolve().relative_to(root)
+                        size = f.stat().st_size
+                    except (ValueError, FileNotFoundError):
                         continue
-                    files.append({"path": f.relative_to(directory).as_posix(), "size": f.stat().st_size})
+                    files.append({"path": f.relative_to(directory).as_posix(), "size": size})
             self.json({"files": files})
         elif view == "files":
             target = (directory / (relative or "")).resolve()
@@ -226,6 +240,24 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(data)
                     length -= len(data)
 
+    def do_DELETE(self):
+        if not self.authenticated(mutation=True):
+            self.json({"error": "无效的会话令牌"}, 403)
+            return
+        match = re.fullmatch(r"/api/runs/([0-9a-f]{16})", self.path)
+        if match is None:
+            self.json({"error": "接口不存在"}, 404)
+            return
+        try:
+            self.server.manager.delete(match[1])
+            self.json({"deleted": match[1]})
+        except KeyError:
+            self.json({"error": "运行不存在"}, 404)
+        except RunActiveError as exc:
+            self.json({"error": str(exc)}, 409)
+        except (OSError, sqlite3.Error) as exc:
+            self.json({"error": f"删除运行失败：{exc}"}, 500)
+
     def do_POST(self):
         try:
             if not self.authenticated(mutation=True):
@@ -250,17 +282,79 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": str(exc)}, 400)
 
 
+def lock_owner(stat):
+    device = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
+    for line in Path("/proc/locks").read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[5] == device:
+            return int(fields[4])
+    return None
+
+
+def stop_console(data_dir):
+    """Stop the process holding the selected console's history lock."""
+    lock = data_dir / "server.lock"
+    if not lock.is_file():
+        return False
+    with lock.open("rb") as stream:
+        stat = os.fstat(stream.fileno())
+        pid = lock_owner(stat)
+        if pid is None:
+            return False
+        try:
+            process = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        try:
+            if lock_owner(stat) != pid:
+                return False
+            proc = Path("/proc") / str(pid)
+            arguments = (proc / "cmdline").read_bytes().split(b"\0")
+            entry = Path(os.fsdecode(arguments[1])) if len(arguments) > 1 else Path()
+            if not entry.is_absolute():
+                entry = (proc / "cwd").readlink() / entry
+            if entry.resolve() != (STATIC.parent.parent / "scripts/run_web.py").resolve():
+                raise RuntimeError("历史目录的持锁进程不是本仓库的控制台")
+            print(f"正在停止控制台（PID {pid}）并清理评测任务…", flush=True)
+            signal.pidfd_send_signal(process, signal.SIGINT)
+            if not select.select([process], [], [], 20)[0]:
+                raise RuntimeError("控制台仍在清理任务，请稍后再检查")
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        finally:
+            os.close(process)
+    return True
+
+
+def interrupt_once(signum, frame):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="start.sh", description="启动 RoboLab 控制台")
+    if sys.argv[1:2] == ["stop"]:
+        parser = argparse.ArgumentParser(prog="start.sh stop", description="停止同一台机器上的 RoboLab 控制台")
+        parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="启动时使用的历史目录")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            stopped = stop_console(args.data_dir)
+        except (OSError, RuntimeError) as exc:
+            parser.exit(1, f"控制台停止失败：{exc}\n")
+        print("控制台已停止。" if stopped else "该历史目录下没有正在运行的控制台。")
+        return
+
+    parser = argparse.ArgumentParser(prog="start.sh", description="启动 RoboLab 控制台",
+                                     epilog="在另一个终端运行 ./start.sh stop 停止控制台。")
     parser.add_argument("--host", default="0.0.0.0", help="监听 IPv4 地址，默认 0.0.0.0；仅本机访问可设为 127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--data-dir", type=Path, default=Path("artifacts/web"))
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--config", type=Path)
     args = parser.parse_args()
     try:
         if ipaddress.ip_address(args.host).version != 4:
             raise ValueError("--host 请使用 IPv4 地址")
         config = json.loads(args.config.read_text()) if args.config else {}
+        signal.signal(signal.SIGINT, interrupt_once)
         with ConsoleServer((args.host, args.port), Catalog(config), args.data_dir) as server:
             local_address = "127.0.0.1" if args.host == "0.0.0.0" else args.host
             print(f"RoboLab 控制台：http://{local_address}:{server.server_port}", flush=True)
@@ -278,7 +372,7 @@ def main():
                 if not ipaddress.ip_address(address).is_loopback:
                     print(f"\n  远程访问 : http://{address}:{server.server_port}/")
             print("\n服务已就绪。模型和仿真将在提交评测任务后加载。")
-            print("直接打开上方地址；Ctrl+C 停止服务及其评测任务。", flush=True)
+            print("按 Ctrl+C，或在另一终端运行 ./start.sh stop，停止控制台和评测任务。", flush=True)
             try:
                 server.serve_forever(poll_interval=0.2)
             except KeyboardInterrupt:

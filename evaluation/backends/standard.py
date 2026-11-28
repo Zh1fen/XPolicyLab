@@ -56,6 +56,7 @@ def execute(ctx):
     directory = ctx.directory
     config = ctx.catalog.config["standard"][params["benchmark"]]
     tasks = params.get("tasks", [params["task"]])
+    progress = ctx.progress(len(tasks), "task")
     metrics = dict(real_evaluation=True, complete=False, coverage="configured_tasks", tasks=[],
                    expected_tasks=tasks, note="本地已登记任务；预算与指标由外部客户端决定，不代表官方完整 benchmark")
     ctx.save_metrics(metrics)
@@ -67,8 +68,11 @@ def execute(ctx):
                                   params["benchmark"], task, ctx.catalog.checkpoint_path(params), params["robot"],
                                   params["action_type"], str(params["seed"]), str(params["policy_gpu"]), str(params["env_gpu"]),
                                   ctx.catalog.config["policy_environments"][params["policy"]], config["eval_env"]],
-                          {**resolve_environment(config.get("environment", {})), "EVAL_ENV_TYPE": "sim"}, config.get("timeout_s", 86400), directory / "tasks" / f"{index:03d}" / "client.log")
+                          {**ctx.catalog.config.get("policy_runtime_environment", {}),
+                           **resolve_environment(config.get("environment", {})), "EVAL_ENV_TYPE": "sim"},
+                          config.get("timeout_s", 86400), directory / "tasks" / f"{index:03d}" / "client.log")
         metrics["tasks"].append(dict(task=task, process_completed=True))
+        progress.advance(index + 1)
         metrics["complete"] = len(metrics["tasks"]) == len(tasks)
         ctx.save_metrics(metrics)
     return metrics

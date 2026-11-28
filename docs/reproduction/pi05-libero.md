@@ -6,6 +6,8 @@
 网页控制台默认一次运行 Spatial、Object、Goal、10 四组，每任务 50 次，共 2,000 episodes；
 LIBERO-90 作为扩展实验单列，不混入常用四组平均。参见[评测口径](../reference/evaluation-protocols.md)。
 
+LIBERO-Plus 使用[单独的环境与下载入口](libero-plus.md)，不替换这里的普通 LIBERO。
+
 ## 路径与版本
 
 以下是 2026-11-15 实际检查到的本机资产；可移植脚本不依赖这些个人路径。
@@ -80,6 +82,12 @@ export POLICY_PORT=8000
 export POLICY_GPU_ID=0
 bash policy/Pi_05/serve_libero.sh
 ```
+
+Pi_05 的 OpenPI 推理工厂默认关闭 JAX 显存预分配，沿用默认分配器按需增长。标准 adapter 和
+LIBERO / LIBERO-Plus 原生服务都使用这个工厂。控制台会在提交时保存模型侧的分配器、预分配开关和显存比例。
+`XLA_PYTHON_CLIENT_PREALLOCATE=true` 可恢复预分配。共享 GPU 显存紧张时，
+可在启动控制台或原生模型服务前设置 `XLA_PYTHON_CLIENT_ALLOCATOR=platform`，让 JAX 及时归还不再使用的显存。
+平台分配器在长评测中的性能需要单独验证。见 [JAX 显存分配文档](https://docs.jax.dev/en/latest/gpu_memory_allocation.html)。
 
 终端 B，从仓库根运行，填入自己的环境端位置与独立结果目录：
 

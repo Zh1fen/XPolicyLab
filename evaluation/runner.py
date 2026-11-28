@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import signal
 import subprocess
@@ -44,6 +45,11 @@ class Manager:
                 self.wake.set()
         return run
 
+    def delete(self, run_id):
+        with self.lock:
+            self.store.delete(run_id)
+            self.cancelled.discard(run_id)
+
     def _check(self, run_id):
         if self.shutdown.is_set() or run_id in self.cancelled:
             raise Cancelled
@@ -58,16 +64,24 @@ class Manager:
         self.processes.setdefault(run_id, []).append(process)
         return process
 
-    def _wait(self, run_id, process, timeout=None):
+    def _wait(self, run_id, process, timeout=None, on_poll=None):
         start = time.monotonic()
         while process.poll() is None:
+            if on_poll:
+                on_poll()
             self._check(run_id)
             if timeout is not None and time.monotonic() - start > timeout:
                 raise RuntimeError("运行超过配置的超时限制")
             self.shutdown.wait(0.1)
         self._check(run_id)
         if process.returncode:
-            raise RuntimeError(f"评测进程退出码 {process.returncode}，请查看运行日志")
+            log = self.store.directory(run_id) / "console.log"
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 16384))
+                text = stream.read().decode(errors="replace")
+            causes = re.findall(r"^(?:ModuleNotFoundError|ImportError|FileNotFoundError|ValueError|RuntimeError): .+$", text, re.MULTILINE)
+            detail = f"：{causes[-1]}" if causes else "，请查看运行日志"
+            raise RuntimeError(f"评测进程退出码 {process.returncode}{detail}")
 
     def _cleanup(self, run_id):
         # A completed launcher can leave children behind; address its process group too.
@@ -105,16 +119,33 @@ class Manager:
         (self.store.directory(run_id) / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n")
         self.store.update(run_id, metrics=metrics)
 
-    def _run_logged(self, run_id, args, env, timeout, output):
+    def _run_logged(self, run_id, args, env, timeout, output, on_output=None):
         """Keep live output in console.log and a separate log for each selected unit."""
         log = self.store.directory(run_id) / "console.log"
         offset = log.stat().st_size if log.exists() else 0
+        cursor, last_read = offset, 0.0
+
+        def poll_output(*, final=False):
+            nonlocal cursor, last_read
+            stamp = time.monotonic()
+            if stamp - last_read < 0.5 and not final:
+                return
+            last_read = stamp
+            with log.open("rb") as stream:
+                stream.seek(cursor)
+                data = stream.read() if final else stream.read(262144)
+                cursor = stream.tell()
+            if data:
+                on_output(data)
+
         try:
             process = self._spawn(run_id, args, env)
-            self._wait(run_id, process, timeout)
+            self._wait(run_id, process, timeout, on_poll=poll_output if on_output else None)
         finally:
             output.parent.mkdir(parents=True, exist_ok=True)
             if log.exists():
+                if on_output:
+                    poll_output(final=True)
                 with log.open("rb") as stream:
                     stream.seek(offset)
                     output.write_bytes(stream.read())

@@ -163,7 +163,7 @@ class ConsoleLifecycleTests(LifecycleTests):
         with patch.dict(os.environ,dict(self.environment,QA_BLOCK='1')),patch('XPolicyLab.evaluation.catalog.shutil.which',return_value=sys.executable):
             runner=Manager(Catalog(config,self.root),self.root/'history')
             try:
-                run=runner.create(dict(policy='demo_policy',benchmark='RoboDojo',task='task',checkpoint='run/1',robot='profile'))
+                run=runner.create(dict(policy='demo_policy',benchmark='RoboDojo',task='task',checkpoint='run',robot='profile'))
                 end=time.monotonic()+6
                 while not any(item['role']=='client' for item in self.entries()) and time.monotonic()<end:time.sleep(.02)
                 self.assertTrue(any(item['role']=='client' for item in self.entries()))

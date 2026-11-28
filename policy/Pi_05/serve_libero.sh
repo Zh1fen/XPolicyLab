@@ -4,6 +4,7 @@ set -euo pipefail
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "Usage: PI05_CHECKPOINT_DIR=/absolute/path/to/step bash $0 [OpenPI serve flags...]"
   echo "Optional: PI05_TRAIN_CONFIG=pi05_libero, POLICY_PORT=8000, POLICY_GPU_ID=0, OPENPI_ROOT, UV_BIN."
+  echo "JAX GPU preallocation defaults to off. Set XLA_PYTHON_CLIENT_PREALLOCATE=true to override."
   echo "Serves the native OpenPI protocol, not the XPolicyLab protocol."
   exit 0
 fi

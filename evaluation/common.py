@@ -1,3 +1,13 @@
+import os
+from pathlib import Path
+
+
+def resolve_executable(root, value):
+    """Keep a venv's Python symlink: realpath would select its base interpreter."""
+    path = Path(value).expanduser()
+    return Path(os.path.abspath(path if path.is_absolute() else Path(root) / path))
+
+
 class ValidationError(ValueError):
     pass
 

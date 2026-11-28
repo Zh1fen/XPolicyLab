@@ -1,6 +1,6 @@
 """Explicit backend registry; no HTTP or database dependencies."""
-from . import protocol, libero, standard, hardware
-BACKENDS = {"protocol": protocol, "libero": libero, "RoboDojo": standard, "RoboTwin": standard, "real": hardware}
+from . import protocol, libero, standard, hardware, robotwin
+BACKENDS = {"protocol": protocol, "libero": libero, "libero_plus": libero, "RoboDojo": standard, "RoboTwin": robotwin, "real": hardware}
 def get_backend(name):
     try:
         return BACKENDS[name]

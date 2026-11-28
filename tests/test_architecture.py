@@ -215,18 +215,22 @@ class BackendSnapshotTests(unittest.TestCase):
 
     def test_libero_restarts_with_original_client_and_plan(self):
         fixture=self.fixture();fixture.prepare_fake_processes();fixture.manager.close()
-        snapshot=prepare(fixture.catalog,fixture.parameters(episodes=2))
+        with patch.dict(os.environ, XLA_PYTHON_CLIENT_PREALLOCATE='false'):
+            snapshot=prepare(fixture.catalog,fixture.parameters(episodes=2))
         run=fixture.manager.store.create(snapshot['parameters'],snapshot['revision'],snapshot)
         fixture.config['libero']['client_root']='/changed/client'
         fixture.config['libero']['client_python']='/changed/python'
         fixture.catalog.checkpoint_path=lambda _: (_ for _ in ()).throw(AssertionError('live checkpoint lookup'))
-        fixture.manager=Manager(fixture.catalog,fixture.base/'history')
-        self.addCleanup(fixture.manager.close)
-        result=fixture.finish(run['id'])
+        with patch.dict(os.environ, XLA_PYTHON_CLIENT_PREALLOCATE='true'):
+            fixture.manager=Manager(fixture.catalog,fixture.base/'history')
+            self.addCleanup(fixture.manager.close)
+            result=fixture.finish(run['id'])
         self.assertEqual(result['status'],'succeeded',result['error'])
         self.assertEqual(result['parameters']['tasks'],list(__import__('XPolicyLab.evaluation.libero',fromlist=['LIBERO_STANDARD_SUITES']).LIBERO_STANDARD_SUITES))
         self.assertEqual(result['metrics']['episodes'],80)
-        self.assertNotIn('/changed/',(fixture.manager.store.directory(run['id'])/'console.log').read_text())
+        log=(fixture.manager.store.directory(run['id'])/'console.log').read_text()
+        self.assertNotIn('/changed/',log)
+        self.assertIn('JAX_PREALLOCATE=false',log)
 
     def test_client_change_is_recorded_as_failure_without_a_process(self):
         fixture=self.fixture();fixture.prepare_fake_processes()
@@ -240,7 +244,7 @@ class BackendSnapshotTests(unittest.TestCase):
 
     def test_hardware_uses_selected_profile_snapshot(self):
         fixture=self.fixture()
-        (fixture.root/'scripts').mkdir()
+        (fixture.root/'scripts').mkdir(exist_ok=True)
         (fixture.root/'scripts/run_environment.py').write_text('import sys,json\nprint(json.dumps(sys.argv[1:]))\n')
         config=fixture.base/'hardware.json';config.write_text('{"device":"original"}')
         profile=dict(id='arm',policy='Pi_05',python=sys.executable,env_factory='fixture:create',policy_url='ws://127.0.0.1:12345',env_config=str(config))

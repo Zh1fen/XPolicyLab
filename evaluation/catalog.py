@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import shutil
 
-from .common import ValidationError, integer
+from .common import ValidationError, integer, resolve_executable
 from .backends import BACKENDS, get_backend
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +21,9 @@ class Catalog:
     def path(self, value):
         p = Path(value).expanduser()
         return (p if p.is_absolute() else self.root / p).resolve()
+
+    def executable(self, value):
+        return resolve_executable(self.root, value)
 
     def checkpoints(self, policy):
         base = self.root / "policy" / policy / "checkpoints"
@@ -66,7 +69,8 @@ class Catalog:
                       env_gpu=integer(raw.get("env_gpu", 0), "环境 GPU", 0, 127))
         if benchmark.get("requires_checkpoint"):
             checkpoint = raw.get("checkpoint")
-            if checkpoint not in {c["id"] for c in self.checkpoints(policy)}:
+            choices = benchmark["checkpoints_by_policy"].get(policy, []) if "checkpoints_by_policy" in benchmark else self.checkpoints(policy)
+            if checkpoint not in {c["id"] for c in choices}:
                 raise ValidationError("请选择当前可用的本地 checkpoint")
             result["checkpoint"] = checkpoint
         get_backend(bench).normalize(self, raw, result)
@@ -75,6 +79,9 @@ class Catalog:
     def checkpoint_path(self, params):
         from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
+        provider = getattr(get_backend(params["benchmark"]), "checkpoint_path", None)
+        if provider is not None:
+            return provider(self, params)
         policy_dir = self.root / "policy" / params["policy"]
         selected = policy_dir / "checkpoints" / params["checkpoint"]
         return resolve_checkpoint_root({"checkpoint_path": str(selected)}, policy_dir / "checkpoints", policy_dir=policy_dir)

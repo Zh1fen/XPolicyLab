@@ -44,7 +44,7 @@ Spatial、Object、Goal 也是各自独立的任务集，不能把 LIBERO 理解
 | Benchmark | 官方完整运行需要核对的内容 | 当前控制台边界 |
 | --- | --- | --- |
 | RoboDojo | 官方任务注册表、任务有效性、各任务原生预算、seed、环境版本 | 标准单任务入口可批量遍历已登记列表；当前缺父工作区和 conda，不声称已接入官方全量协议 |
-| RoboTwin | 完整任务表、demo_clean / demo_randomized 场景、每任务预算、seed | 不提供一个没有实际传递的场景/次数开关，使用外部客户端配置；完整评测口径尚未验证 |
+| RoboTwin 2.0 | 完整任务表、demo_clean / demo_randomized 场景、每任务预算、seed | 原生客户端接受场景和次数参数，支持官方 50 项全选。两种场景分别提交 |
 
 RoboDojo 的[原生 CLI](https://github.com/RoboDojo-Benchmark/RoboDojo/blob/main/scripts/README.md)
 提供 benchmark 和 `--eval-num native`，不能用一个示例任务代替。

@@ -13,4 +13,22 @@
 
 - [2026-11-16：架构改进指南实施](2026-11-16-architecture-improvement.md)
 
+- [2026-11-17：客户端解释器与控制台操作修正](2026-11-17-console-runtime-and-records.md)
+
+- [2026-11-17：视频按 suite 与任务分组](2026-11-17-suite-artifacts.md)
+
+- [2026-11-17：LIBERO-Plus 独立环境与资产下载](2026-11-17-libero-plus.md)
+
+- [2026-11-17：LIBERO-Plus 控制台接入与视频分组](2026-11-17-libero-plus-web.md)
+
+- [2026-11-17：LIBERO-Plus 扰动评测与运行删除](2026-11-17-plus-perturbations-and-delete.md)
+
+- [2026-11-17：Pi_05 原生推理显存](2026-11-17-pi05-inference-memory.md)
+
+- [2026-11-17：控制台概览与评测记录布局](2026-11-17-console-views.md)
+
+- [2026-11-18：控制台评测进度与剩余时间](2026-11-18-console-progress.md)
+
+- [2026-11-18：RoboTwin 2.0 独立仿真环境](2026-11-18-robotwin-environment.md)
+
 当前交接以 [STATUS.md](../STATUS.md) 为准；实验指标放 [experiments](../../experiments/README.md)。

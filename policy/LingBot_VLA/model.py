@@ -4,6 +4,7 @@ import time
 import random
 import numpy as np
 from collections import deque
+from dataclasses import fields
 import torchvision
 import yaml
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from transformers import (
 )
 
 from lerobot.configs.policies import PreTrainedConfig
+from lerobot.common.policies.pi0.configuration_pi0 import PI0Config
 
 from .lingbot_vla.lingbotvla.models.vla.pi0.modeling_pi0 import PI0Policy
 from .lingbot_vla.lingbotvla.models.vla.pi0.modeling_lingbot_vla import LingbotVlaPolicy
@@ -287,7 +289,8 @@ class Model(ModelTemplate):
         self.action_type = model_cfg["action_type"]
         self.default_prompt = model_cfg.get("prompt", self.task_name)
         self.robot_action_dim_info = (
-            get_robot_action_dim_info(model_cfg["env_cfg"]) if model_cfg.get("env_cfg") is not None else None
+            get_robot_action_dim_info(model_cfg["env_cfg"], env_cfg_root=model_cfg.get("env_cfg_root"))
+            if model_cfg.get("env_cfg") is not None else None
         )
         self.observation_window: dict[str, Any] | None = None
         self._latest_env_idx_list: list[int] = [0]
@@ -299,25 +302,32 @@ class Model(ModelTemplate):
             use_bf16 = False
             use_fp32=True
         
-        self.vla = self.get_model(checkpoint_path)
-        
-        self.vla = self.vla.cuda().eval()
-        if use_bf16:
-            self.vla = self.vla.to(torch.bfloat16)
-        elif use_fp32:
-            self.vla.model.float()
-        
         self.use_bf16 = use_bf16
         self.use_fp32 = use_fp32
+        self.vla = self.load_for_inference(checkpoint_path)
+
+    def load_for_inference(self, checkpoint_path):
+        dtype = torch.bfloat16 if self.use_bf16 else torch.float32
+        return self.get_model(checkpoint_path).to(device="cuda", dtype=dtype).eval()
 
     def get_model(self, checkpoint_path) -> LingbotVlaPolicy:
         # load model
     
         print(f"loading model from: {checkpoint_path}")
-        config = PreTrainedConfig.from_pretrained(checkpoint_path)
-        
-        # load training config
-        training_config_path = Path(checkpoint_path).parent.parent.parent/'lingbotvla_cli.yaml'
+        checkpoint = Path(checkpoint_path)
+        training_config_path = checkpoint / "lingbotvla_cli.yaml"
+        released = training_config_path.is_file()
+        if released:
+            # The released inference checkpoint uses the LeRobot v3 schema.
+            contents = json.loads((checkpoint / "config.json").read_text())
+            if contents.get("type") != "pi0":
+                raise ValueError(f"Unsupported LingBot checkpoint config: {checkpoint}")
+            config = PI0Config(**{field.name: contents[field.name] for field in fields(PI0Config)
+                                 if field.init and field.name in contents})
+            config.use_eager_backbone_attention = True
+        else:
+            config = PreTrainedConfig.from_pretrained(checkpoint_path)
+            training_config_path = checkpoint.parent.parent.parent / "lingbotvla_cli.yaml"
         with open(training_config_path, 'r') as f:
             training_config = yaml.safe_load(f)
         f.close()
@@ -335,7 +345,11 @@ class Model(ModelTemplate):
         config.attention_implementation = 'flex'
         
         # set base model according to training config
-        training_base_model = training_config['model']['tokenizer_path']
+        training_base_model = training_config["model"].get("tokenizer_path")
+        if released and not training_base_model:
+            training_base_model = "Qwen2.5-VL-3B-Instruct"
+        if not training_base_model:
+            raise ValueError(f"Missing model.tokenizer_path in {training_config_path}")
         if 'paligemma' in training_base_model:
             model_name = 'pi0'
             config.vocab_size = 257152 # set vocab size for paligamma
@@ -372,7 +386,12 @@ class Model(ModelTemplate):
         self.data_config = data_config
         self.config = config
         self.joint_max_dim = training_config['train']['max_action_dim']
-        self.action_dim = training_config['train']['action_dim']
+        self.action_dim = training_config["train"]["action_dim"]
+        if released and self.action_dim is None:
+            if self.action_type != "joint" or self.robot_action_dim_info is None:
+                raise ValueError("The released RoboTwin checkpoint requires registered joint dimensions")
+            self.action_dim = sum(self.robot_action_dim_info["arm_dim"] + self.robot_action_dim_info["ee_dim"])
+            config.action_dim = self.action_dim
         self.chunk_size = training_config['train']['chunk_size']
         policy.action_dim = self.action_dim
         policy.chunk_size = self.chunk_size
@@ -380,9 +399,7 @@ class Model(ModelTemplate):
         if not norm_stats_file.is_absolute():
             norm_stats_file = Path(__file__).resolve().parent / "lingbot_vla" / norm_stats_file
         self.norm_stats_file = norm_stats_file
-        if 'align_params' in training_config['train']:
-            self.use_depth_align = True
-        else: self.use_depth_align = False
+        self.use_depth_align = bool(training_config["train"].get("align_params"))
         if not self.norm_stats_file.exists():
             raise FileNotFoundError(
                 f"Norm stats file not found: {self.norm_stats_file}. "
@@ -391,6 +408,8 @@ class Model(ModelTemplate):
         with open(self.norm_stats_file) as f:
             self.norm_stats = json.load(f)
 
+        # The upstream RoboTwin bounds_99 calculation uses the unclipped quantiles.
+        norm_type = "bounds_99_woclip" if released and self.data_config.norm_type == "bounds_99" else self.data_config.norm_type
         policy.normalizer = Normalizer(
             norm_stats=self.norm_stats['norm_stats'],
             from_file=True,
@@ -399,8 +418,8 @@ class Model(ModelTemplate):
                 "observation.images.cam_high": "identity",
                 "observation.images.cam_left_wrist": "identity",
                 "observation.images.cam_right_wrist": "identity",
-                "observation.state": self.data_config.norm_type,
-                "action": self.data_config.norm_type,
+                "observation.state": norm_type,
+                "action": norm_type,
             },
         )
 
@@ -524,12 +543,7 @@ class Model(ModelTemplate):
     def reset(self, checkpoint_path = None) -> None:
 
         if checkpoint_path is not None:
-            self.vla = self.get_model(checkpoint_path)
-            self.vla = self.vla.cuda().eval()
-            if self.use_bf16:
-                self.vla = self.vla.to(torch.bfloat16)
-            elif self.use_fp32:
-                self.vla.model.float()
+            self.vla = self.load_for_inference(checkpoint_path)
 
         if getattr(self.data_config, 'norm_type', None) is None:
             self.data_config.norm_type = 'meanstd'
