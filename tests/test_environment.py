@@ -429,7 +429,8 @@ class WebsocketEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(model.results[0]["terminated"])
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / "feedback.jsonl"
-            # Restart on a new OS-selected port, then pass the newly bound URL to the CLI.
+            # A separate evaluation has its own policy server instance.
+            server = PolicyServer(ProbeModel(), PolicyServerConfig(host="127.0.0.1", port=0))
             await server.start()
             process = await asyncio.create_subprocess_exec(
                 sys.executable, str(ROOT / "scripts/run_environment.py"),

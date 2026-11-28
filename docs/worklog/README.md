@@ -31,4 +31,6 @@
 
 - [2026-11-18：RoboTwin 2.0 独立仿真环境](2026-11-18-robotwin-environment.md)
 
+- [2026-11-28：同步上游与保存开发进度](2026-11-28-upstream-sync.md)
+
 当前交接以 [STATUS.md](../STATUS.md) 为准；实验指标放 [experiments](../../experiments/README.md)。

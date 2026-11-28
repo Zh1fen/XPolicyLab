@@ -1,6 +1,6 @@
 # 当前状态
 
-更新：2026-11-19。项目展示名为 RoboLab，当前只建设规范的 infra；后续研究组件不进入本轮范围。
+更新：2026-11-28。项目展示名为 RoboLab，当前只建设规范的 infra；后续研究组件不进入本轮范围。
 
 ## 已有与已验证
 
@@ -13,7 +13,7 @@
 - `train.sh` 默认不再覆盖已有运行；LIBERO wrapper 可配置。历史训练改动保留并记录。
 - 新增[统一环境接口](../environment/README.md)：TASK_ENV、step 仿真 API、真机回调与模型/client 适配器，
   共享终止/截断/成功反馈和单环境执行循环；mock、真实 ws 反馈和公共 factory CLI 已验证。
-- 本地 main 和远程 fork main 已同步 upstream/main 至 `f4a351dc`，dev 基于该版本维护本地开发提交；origin 已改用 SSH，见[同步记录](worklog/2026-11-16-upstream-sync.md)。
+- 本地 main 和远程 fork main 已同步 upstream/main 至 `24c49cb3`，dev 已合入这一版上游更新，见[同步记录](worklog/2026-11-28-upstream-sync.md)。
 - 新增[控制台](../web/README.md)，目录为 web：选择评测配置、单队列启动/停止、SQLite 历史、日志、产物与按配置重跑。
   已完成 API 与桌面/窄屏浏览器验证；LIBERO 复用已有 Pi_05 原生入口，未进行真实 GPU 评测。
 - 根目录运行 `./start.sh` 即可启动控制台，自动选择本地/默认配置。页面和主要文档统一为 RoboLab；

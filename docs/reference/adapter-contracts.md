@@ -58,7 +58,8 @@ policy/<POLICY>/
 <details>
 <summary>传输细节与超时调参（仅在评测卡住或断连时需要）</summary>
 
-- **重试是安全的**：每个请求带 `request_id`，client 在重连后复用；server 用缓存回答重复请求，而不会把非幂等调用跑两遍。`timeout` 错误是例外 —— server 可能仍在执行该调用，对该 trial 应视为致命错误，不要重试。
+- **会话**：一个策略服务对应一次评测，同时接受一个客户端连接。重连时保留原 `evaluation_id`，开始另一场评测时启动新的策略服务。
+- **重试**：client 重连后复用原 `request_id` 及请求内容，server 保留最近 256 个响应以便重放。收到 `timeout` 错误时调用可能仍在执行，应终止该 trial。
 - **Server 重启会中止本次 run**：若重连落到不同 server 进程，client 抛出 `ServerRestartedError`，因为新 server 已丢失模型状态。
 - **冷启动**：server 在打开端口前先加载模型，过早连上的 client 会重试（默认预算 15 分钟）。`eval.sh` 也会通过 `wait_for_policy_server.sh` 卡住 client。
 - **错误**：client 只看到 `str(exc)`；模型失败的完整 traceback 记在 *policy server* 一侧，先查那里。
@@ -181,7 +182,7 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
 | `eval_env_conda_env`           | 仿真 / 机器人 client 的 conda 环境   | 你的评测侧环境                                                           |
 
 
-**`ckpt_name` 如何解析。** 通常传训练时用的短昵称，例如 `cotrain`，XPolicyLab 会与其它参数拼成 `checkpoints/RoboDojo-cotrain-arx_x5-joint-0/`。也可以传完整目录名或路径 —— 相对路径相对策略目录解析，绝对路径亦可。部分 adapter 会认 `deploy.yml` 里的显式键（`checkpoint_path`、`model_path` 等）。不确定时查该策略 README。
+**`ckpt_name` 如何解析。** 通常传训练时用的短昵称，例如 `cotrain`，XPolicyLab 会与其它参数拼成 `checkpoints/RoboDojo-cotrain-arx_x5-joint-0/`。也可以传完整目录名或路径 —— 相对路径相对策略目录解析，绝对路径亦可。共享 resolver 优先使用首个非空显式路径（如 `model_path` 或 `checkpoint_path`），该路径缺失时直接报错。各策略支持的配置键见对应 README。
 
 **一个具体的评测例子：**
 

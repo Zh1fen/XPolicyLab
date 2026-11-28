@@ -22,7 +22,9 @@ jobs:
       - name: Install core infra dependencies
         run: python -m pip install -e .
       - name: Test workspace recovery and launch commands
-        run: python3 -m unittest discover -s tests -v
+        run: |
+          git sparse-checkout add policy/AHA_WAM policy/ME_Brain_1
+          python3 -m unittest discover -s tests -v
       - name: Check whitespace
         run: git diff --check
       - name: Smoke websocket and unified environment interfaces
